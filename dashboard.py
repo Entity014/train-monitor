@@ -113,13 +113,45 @@ def estimate(old, new, now):
             guess(before, job, done, total, now)
 
 
+def own_log(job):
+    """(log, progress) this process wrote itself. While it starts up, the log still belongs to the run before."""
+    if job.get("log") and (job.get("log_age") or 0) <= (job.get("seconds") or 0):
+        return job["log"], job.get("progress")
+    return job.get("ran")
+
+
+def moved_on(machine, name, job, last, now):
+    """History entry for a run that a chain script left behind while the project stayed busy."""
+    # shortcut: with several Python processes, an older one ending reads as this run ending
+    # the longest-running process is reported, so its time only drops when that process has ended
+    if (last.get("seconds") or 0) >= (job.get("seconds") or 0):
+        last["ran"] = own_log(last) or own_log(job)  # a run may be silent for a while before it ends
+        return None
+    log, progress = own_log(job) or ("", "")
+    folder = log.rsplit("/", 2)[-2] if "/" in log else ""
+    run = next((r for r in last.get("runs") or [] if r["name"] == folder), None)
+    if not run:
+        return None
+    step = steps_of(progress)
+    done = max(step[0], int(run.get("it") or 0)) if step else 0
+    result = ("crashed" if run.get("crash") else "unknown" if not step else
+              "complete" if done >= step[1] - 1 else f"stopped early ({done}/{step[1]})")
+    return dict(project=name, machine=machine, end=now, seconds=job["seconds"], result=result)
+
+
 def ended(machine, old, new, now):
     """One history entry for every job that was running at the last look and is not now."""
     out = []
     for name, job in old.get("jobs", {}).items():
         last = new["jobs"].get(name, {})
+        if job["running"] and last.get("running"):
+            entry = moved_on(machine, name, job, last, now)
+            out += [entry] if entry else []
         if not job["running"] or last.get("running"):
             continue
+        own_error = last.get("crash") and (last.get("crash_age") or 0) <= (job["seconds"] or 0) + 15
+        if job.get("log") and not own_log(job) and not own_error:
+            continue  # a helper script after training: the log and any error are the earlier run's
         age = last.get("log_age")
         fresh = age is not None and age <= (job["seconds"] or 0) + 60
         step = steps_of((fresh and last.get("progress")) or job.get("progress"))
@@ -759,6 +791,19 @@ def check():
     assert "⚠ quiet" not in render(machines, 0) and "⚠ quiet" in render({"a": machines["a"]}, 0)
     old = dict(jobs={"t": {**bad, "progress": "4/10", "crash_age": 3600}})
     assert ended("m", later, old, 70)[0]["result"] != "crashed"
+    runs = [dict(name="a", it=40, crash="ValueError")]
+    def seen_as(seconds, **kw):
+        return dict(jobs={"t": {**job, "log": "runs/a/train.jsonl", "progress": "40/100", "seconds": seconds, "runs": runs, **kw}})
+    old_run, starting = seen_as(14400), seen_as(10, log_age=30, progress="40/5000")  # still shows the old log
+    assert [(e["result"], e["seconds"]) for e in ended("m", old_run, starting, 70)] == [("crashed", 14400)]
+    runs[0].update(it=99, crash="")
+    assert ended("m", old_run, starting, 70)[0]["result"] == "complete"
+    assert ended("m", old_run, seen_as(14415, log="runs/b/train.jsonl"), 70) == []  # two runs side by side
+    assert ended("m", starting, seen_as(5), 70) == []  # died before writing anything: not the old run again
+    helper = seen_as(55, log_age=200)
+    assert ended("m", helper, seen_as(None, running=False, crash="E", crash_age=200), 70) == []
+    quiet = seen_as(14500, log="", log_age=None, progress="")
+    assert ended("m", old_run, quiet, 70) == [] and ended("m", quiet, starting, 70)[0]["result"] == "complete"
     print("ok")
 
 

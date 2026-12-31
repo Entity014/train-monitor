@@ -172,18 +172,23 @@ def history_of(folder, spec):
     dirs = [d for d in glob.glob(os.path.join(glob.escape(str(folder)), spec["runs"])) if os.path.isdir(d)]
     for d in sorted(dirs, key=os.path.getmtime, reverse=True)[:40]:
         note, verdict, log = "", os.path.join(d, "verdict.txt"), os.path.join(d, "train.jsonl")
+        last, cause = None, ""
         try:
+            output = next((p for p in (d + ".out", os.path.join(d, "run.log")) if os.path.isfile(p)), None)
+            cause = error_in(output) if output else ""
             if os.path.isfile(verdict):
                 text = Path(verdict).read_text(encoding="utf-8", errors="replace")[:6000]
                 note = text.strip().split("\n")[0][:200]
                 result = result or dict(run=os.path.basename(d), text=text)
             elif os.path.isfile(log):
                 record = last_record(log)
+                last = record.get("it")
                 note = ", ".join(([f"it {record['it']:.0f}"] if "it" in record else [])
                                  + ([f"reward {record[spec['key']]:.3g}"] if spec.get("key") in record else []))
             # a folder's own time does not move while a file in it is appended to
             newest = max([os.path.getmtime(d), *(f.stat().st_mtime for f in os.scandir(d))])
-            out.append(dict(name=os.path.basename(d), time=int(newest), note=note))
+            note = f"crashed: {cause}" if cause and not note.startswith(("PASS", "FAIL")) else note
+            out.append(dict(name=os.path.basename(d), time=int(newest), note=note, it=last, crash=cause))
         except OSError:
             continue
     return out, result
@@ -396,6 +401,9 @@ def check():
         (run / "verdict.txt").write_text("FAIL: why\nmore")
         past, result = history_of(d, dict(runs="runs/*"))
         assert past[0]["note"] == "FAIL: why" and result["run"] == "r1"
+        (run / "run.log").write_text("Traceback (most recent call last):\nKeyError: 'r'\n")
+        assert history_of(d, dict(runs="runs/*"))[0][0]["crash"] == "KeyError: 'r'"
+        (run / "run.log").unlink()
         (run / "a.out").write_text("Traceback (most recent call last):\n  x\nValueError: bad\ntrain exit=1\n")
         assert crash_of(d, dict(errors="runs/*/*.out"), "")[0] == "ValueError: bad"
         (run / "a.out").write_text("Traceback (most recent call last):\nKeyboardInterrupt\n")
