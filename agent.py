@@ -208,31 +208,45 @@ CRASH = r"Traceback \(most recent call last\)|CUDA out of memory|OutOfMemoryErro
 CAUSE = r"^[\w.]*(Error|Exception|Interrupt)\b|out of memory|Segmentation fault|core dumped"
 
 
+def error_in(path):
+    """The error that ended the run writing this file, or ""."""
+    with open(path, "rb") as f:
+        f.seek(max(0, os.path.getsize(path) - 30_000))
+        lines = [ln for ln in f.read().decode(errors="replace").splitlines() if ln.strip()][-200:]
+    # a wrapper script's "exit=N" near the end settles it: an error the run survived does not count
+    code = next((int(m[1]) for ln in reversed(lines[-5:]) if (m := re.search(r"\bexit=(\d+)", ln))), None)
+    if code in (0, 130, 143):  # finished, or stopped by hand
+        return ""
+    if code is None and not re.search(CRASH, "\n".join(lines[-60:])):
+        return ""
+    cause = next((ln.strip() for ln in reversed(lines) if re.search(CAUSE, ln)), f"exit={code}" if code else "Traceback")
+    return "" if cause.startswith("KeyboardInterrupt") else cause[:200]
+
+
 def crash_of(folder, spec, log, seconds=None):
-    """The error that ended (or is hurting) the newest run, or "" when its output ends normally."""
+    """(error, seconds since it was written) for the newest run, or ("", None)."""
     pattern = spec.get("errors") or (glob.escape(log) if log else "")
     if not pattern:
-        return ""
+        return "", None
     try:
         files = glob.glob(os.path.join(glob.escape(str(folder)), pattern))
         if not files:
-            return ""
-        path = max(files, key=os.path.getmtime)
-        written = os.path.getmtime(path)
-        newer_log = os.path.join(str(folder), log)
-        if log and os.path.isfile(newer_log) and written < os.path.getmtime(newer_log) - 120:
-            return ""  # a later run has logged since that error
-        if seconds is not None and written < time.time() - seconds - 60:
-            return ""  # left by an earlier run
-        with open(path, "rb") as f:
-            f.seek(max(0, os.path.getsize(path) - 8000))
-            lines = f.read().decode(errors="replace").splitlines()[-40:]
+            return "", None
+        newest = max(files, key=os.path.getmtime)
+        # runs/NAME/train.jsonl has its output in runs/NAME.out; a chain script writes newer files after a crash
+        paired = os.path.join(str(folder), os.path.dirname(log) + ".out")
+        logged = os.path.join(str(folder), log)
+        since = os.path.getmtime(logged) - 120 if log and os.path.isfile(logged) else 0
+        if seconds is not None:
+            since = max(since, time.time() - seconds - 60)  # an earlier run's error is not this one's
+        for path in dict.fromkeys([paired if paired in files else newest, newest]):
+            written = os.path.getmtime(path)
+            cause = error_in(path) if written >= since else ""
+            if cause:
+                return cause, int(time.time() - written)
     except OSError:
-        return ""
-    if not re.search(CRASH, "\n".join(lines)):
-        return ""
-    cause = next((ln.strip() for ln in reversed(lines) if re.search(CAUSE, ln)), "Traceback")
-    return "" if cause.startswith("KeyboardInterrupt") else cause[:200]  # stopped by hand
+        pass
+    return "", None
 
 
 def progress(text, spec):
@@ -288,7 +302,7 @@ def jobs(config, procs):
                 found["runs"], found["result"] = history_of(Path(root) / name, spec)
         except OSError as e:
             found["error"] = str(e)
-        found["crash"] = crash_of(Path(root) / name, spec, found["log"], secs)
+        found["crash"], found["crash_age"] = crash_of(Path(root) / name, spec, found["log"], secs)
         out[name] = dict(running=name in running, seconds=secs, **found)
     return out
 
@@ -383,10 +397,20 @@ def check():
         past, result = history_of(d, dict(runs="runs/*"))
         assert past[0]["note"] == "FAIL: why" and result["run"] == "r1"
         (run / "a.out").write_text("Traceback (most recent call last):\n  x\nValueError: bad\ntrain exit=1\n")
-        assert crash_of(d, dict(errors="runs/*/*.out"), "") == "ValueError: bad"
+        assert crash_of(d, dict(errors="runs/*/*.out"), "")[0] == "ValueError: bad"
         (run / "a.out").write_text("Traceback (most recent call last):\nKeyboardInterrupt\n")
-        assert crash_of(d, dict(errors="runs/*/*.out"), "") == ""
-        assert crash_of(d, {}, "runs/r1/train.jsonl") == ""
+        assert crash_of(d, dict(errors="runs/*/*.out"), "")[0] == ""
+        assert crash_of(d, {}, "runs/r1/train.jsonl")[0] == ""
+        out = Path(d) / "runs" / "r1.out"
+        for text, want in (("IndexError: x\nTraceback (most recent call last):\ntrain exit=0\n", ""),
+                           ("RuntimeError: copy\n" + "noise\n" * 80 + "train exit=1\n", "RuntimeError: copy"),
+                           ("Killed\ntrain exit=137\n", "exit=137"), ("Terminated\ntrain exit=143\n", "")):
+            out.write_text(text)
+            assert error_in(out) == want, (text[-30:], error_in(out))
+        out.write_text("ValueError: chain\ntrain exit=1\n")
+        (Path(d) / "runs" / "chain.out").write_text("next run\n")  # written after the crash
+        os.utime(Path(d) / "runs" / "chain.out", (time.time() + 1,) * 2)
+        assert crash_of(d, dict(errors="runs/*.out"), "runs/r1/train.jsonl")[0] == "ValueError: chain"
         short = read_log(Path(d), dict(log="runs/r1/train.jsonl", progress='"it": (\\d+)', total=9, total_for="runs/c*"))
         assert short["progress"] == "5", short
     print("ok")

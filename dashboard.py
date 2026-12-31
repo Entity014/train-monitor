@@ -123,7 +123,9 @@ def ended(machine, old, new, now):
         age = last.get("log_age")
         fresh = age is not None and age <= (job["seconds"] or 0) + 60
         step = steps_of((fresh and last.get("progress")) or job.get("progress"))
-        result = "crashed" if last.get("crash") else "unknown" if not step else "complete" if step[0] >= step[1] else f"stopped early ({step[0]}/{step[1]})"
+        # an error older than the run belongs to an earlier one
+        crashed = last.get("crash") and (last.get("crash_age") or 0) <= (job["seconds"] or 0) + 60
+        result = "crashed" if crashed else "unknown" if not step else "complete" if step[0] >= step[1] else f"stopped early ({step[0]}/{step[1]})"
         out.append(dict(project=name, machine=machine, end=now, seconds=job["seconds"], result=result))
     return out
 
@@ -238,7 +240,7 @@ border:1px solid var(--line);color:var(--muted)}
 table{width:100%;border-collapse:collapse;min-width:620px}
 th{background:var(--head);text-align:left;font-weight:600}
 th,td{white-space:nowrap;height:2rem;padding:.3rem .75rem;border-bottom:1px solid var(--line);vertical-align:top}
-.bar{display:inline-block;width:110px;height:6px;border-radius:3px;background:var(--line);overflow:hidden;vertical-align:middle;margin-left:.5rem}
+.bar{display:inline-block;width:110px;height:6px;border-radius:3px;background:var(--line);overflow:hidden;vertical-align:middle;margin-right:.5rem}
 .bar i{display:block;height:100%;background:var(--s1)}
 summary{cursor:pointer;color:var(--muted)}
 pre{margin:.4rem 0 0;padding:.6rem;background:var(--page);border-radius:6px;max-width:42rem;max-height:14rem;overflow:auto;font-size:.72rem}
@@ -543,7 +545,7 @@ def bar(progress):
     if not m or not int(m[2]):
         return html.escape(progress) or "<small>—</small>"
     done = min(100, 100 * int(m[1]) / int(m[2]))
-    return f"{html.escape(progress)}<span class=bar><i style='width:{done:.0f}%'></i></span>"
+    return f"<span class=bar><i style='width:{done:.0f}%'></i></span>{html.escape(progress)}"
 
 
 def donut(progress):
@@ -588,7 +590,7 @@ def status(j, online):
     return ("run", "running") if j["running"] else ("", "not running")
 
 
-def row(machine, name, j, online):
+def row(machine, name, j, online, waiting=False):
     e = html.escape
     if not online:
         pill, ran = "<span class='pill off'>✕ offline</span>", "<small>was running when last seen</small>" if j["running"] else "—"
@@ -600,7 +602,7 @@ def row(machine, name, j, online):
         look, word = status(j, online)
         pill, ran = f"<span class='pill {look}'>{word}</span>", "—"
     log = f"<small>{span(j['log_age'])} ago</small>" if j["log"] else f"<small>{e(j['error'])}</small>"
-    if online and j["running"] and j["log"] and j["log_age"] > 1800:
+    if online and j["running"] and not waiting and j["log"] and j["log_age"] > 1800:
         log = f"<span class='pill off'>⚠ quiet {span(j['log_age'])}</span>"
     return f"<tr class=go data-m='{e(machine)}' data-pick={key_of(machine, name)}><td><button class=name>{e(name)}</button></td><td>{e(machine)}</td><td>{pill}</td><td>{bar(j['progress'])}</td><td>{ran}</td><td>{log}</td></tr>"
 
@@ -612,6 +614,9 @@ def render(state, now, history=()):
         for job, j in m.get("jobs", {}).items():
             if j.get("runs"):
                 shared[job] = j
+    # a silent job is only waiting when the same project is busy writing on another machine
+    busy = {job for m in state.values() if m.get("online") for job, j in m.get("jobs", {}).items()
+            if j["running"] and j["log"] and j["log_age"] <= 1800}
     for name, m in state.items():
         online = m.get("online", False)
         links.append(f"<a href='#{e(name)}'><span class='dot{'' if online else ' off'}'></span>{e(name)}</a>")
@@ -631,7 +636,7 @@ def render(state, now, history=()):
                 continue
             live += bool(j["running"] and online)
             rank = (not (j["running"] and online), not steps_of(j["progress"]), job, name)  # the first row is shown first
-            rows.append((rank, row(name, job, j, online), *panels(name, job, j, online)))
+            rows.append((rank, row(name, job, j, online, job in busy), *panels(name, job, j, online)))
             details.append(focus(name, job, j, online, shared.get(job)))
     rows.sort()
     body = "".join(r[1] for r in rows) or "<tr><td colspan=6>No jobs seen yet; start training and it appears here</td></tr>"
@@ -749,6 +754,11 @@ def check():
     bad = dict(job, running=False, seconds=None, crash="ValueError: <x>")
     assert "✕ crashed" in row("m", "p", bad, True) and "ValueError: &lt;x&gt;" in focus("m", "p", bad, True)
     assert ended("m", later, dict(jobs={"t": {**bad, "progress": "4/10"}}), 70)[0]["result"] == "crashed"
+    machines = {n: dict(online=True, seen=0, cpu="1%", ram="1/2 GB", jobs={"p": dict(job, log_age=age)})
+                for n, age in (("a", 3600), ("b", 60))}
+    assert "⚠ quiet" not in render(machines, 0) and "⚠ quiet" in render({"a": machines["a"]}, 0)
+    old = dict(jobs={"t": {**bad, "progress": "4/10", "crash_age": 3600}})
+    assert ended("m", later, old, 70)[0]["result"] != "crashed"
     print("ok")
 
 
