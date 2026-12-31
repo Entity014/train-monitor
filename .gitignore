@@ -1,0 +1,5 @@
+__pycache__/
+state.json*
+# real settings hold private addresses and paths
+config/*.json
+!config/*.example.json

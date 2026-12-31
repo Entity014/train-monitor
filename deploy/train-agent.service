@@ -1,0 +1,11 @@
+[Unit]
+Description=train-monitor agent
+
+[Service]
+WorkingDirectory=%h/train-monitor
+ExecStart=/usr/bin/python3 agent.py config.json
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=default.target

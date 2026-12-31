@@ -1,0 +1,8 @@
+{
+  "host": "PC_TAILSCALE_IP",
+  "machines": {
+    "pc": "http://127.0.0.1:8765",
+    "laptop": "http://LAPTOP_TAILSCALE_IP:8765",
+    "ally": "http://ALLY_LAN_IP:8765"
+  }
+}

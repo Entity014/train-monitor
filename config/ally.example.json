@@ -1,0 +1,14 @@
+{
+  "host": "0.0.0.0",
+  "root": "C:/Users/USER/projects",
+  "ignore": [
+    "train-monitor"
+  ],
+  "unnamed_as": "project_a",
+  "projects": {
+    "project_a": {
+      "count": "~/e40_*/scores_*.pkl",
+      "total": 30
+    }
+  }
+}

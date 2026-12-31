@@ -1,0 +1,19 @@
+{
+  "host": "LAPTOP_TAILSCALE_IP",
+  "root": "/home/USER/projects",
+  "ignore": [
+    "language_server",
+    "lsp",
+    "ruff",
+    ".vscode",
+    "train-monitor"
+  ],
+  "projects": {
+    "project_a": {
+      "log": "perception/runs/*/run.log",
+      "progress": "seed \\d+ done",
+      "total": 5,
+      "runs": "perception/runs/*"
+    }
+  }
+}

@@ -1,0 +1,35 @@
+{
+  "host": "127.0.0.1",
+  "root": "/home/USER/projects",
+  "ignore": [
+    "language_server",
+    "lsp",
+    "ruff",
+    ".vscode",
+    "train-monitor"
+  ],
+  "projects": {
+    "group/project_c": {
+      "log": "runs/*/train.jsonl",
+      "progress": "\"it\": (\\d+)",
+      "total": 5000,
+      "add": 1,
+      "series": "runs/*/train.jsonl",
+      "key": "ep_rew_sem_rollmean",
+      "total_for": "runs/c*",
+      "total_arg": "--iterations[ =](\\d+)",
+      "runs": "runs/*",
+      "keys": [
+        "ep_rew_sem_rollmean",
+        "ep_len_rollmean",
+        "action_std"
+      ],
+      "labels": {
+        "ep_rew_sem_rollmean": "reward",
+        "ep_len_rollmean": "episode steps",
+        "action_std": "action std"
+      },
+      "errors": "runs/*.out"
+    }
+  }
+}
